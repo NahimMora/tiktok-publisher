@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Publicador de videos</title>
+  <meta name="description" content="Publicá en TikTok los videos que llegan al grupo de WhatsApp, sin descargarlos uno por uno.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <style>
+    :root {
+      --bg: #f5f6f8; --surface: #fff; --text: #1b2130; --muted: #5d6879; --line: #e2e6ed;
+      --accent: #4f46e5; --accent-hover: #4338ca; --accent-soft: #eef0ff; --ok: #15803d; --ok-soft: #ecfdf3;
+      --warn-soft: #fff8eb; --warn-line: #f7d9a8;
+      font: 17px/1.55 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+      color: var(--text); background: var(--bg);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: var(--accent); }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 3px solid #a5b4fc; outline-offset: 3px; border-radius: 8px; }
+    .wrap { width: min(980px, 100% - 40px); margin: 0 auto; }
+    header { padding: 20px 0; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.05rem; }
+    .hero { text-align: center; padding: 56px 0 40px; }
+    .hero img { width: 76px; height: 76px; border-radius: 20px; box-shadow: 0 10px 30px rgba(79, 70, 229, .3); }
+    h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; letter-spacing: -.025em; margin: 26px auto 14px; max-width: 760px; }
+    .sub { color: var(--muted); font-size: 1.15rem; max-width: 620px; margin: 0 auto 32px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 1px solid transparent;
+      font: inherit; font-weight: 650; cursor: pointer; text-decoration: none; border-radius: 14px; transition: background .15s, transform .1s;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn.primary { background: var(--accent); color: #fff; padding: 18px 36px; font-size: 1.2rem; box-shadow: 0 8px 24px rgba(79, 70, 229, .35); }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.secondary { background: var(--surface); color: var(--text); border-color: #cfd5df; padding: 12px 22px; }
+    .btn.secondary:hover { border-color: #aeb6c4; }
+    .hint { margin: 22px auto 0; max-width: 560px; padding: 16px 20px; border-radius: 14px; background: var(--accent-soft); border: 1px solid #c7cbfa; text-align: left; font-size: .98rem; }
+    .hint.warn { background: var(--warn-soft); border-color: var(--warn-line); }
+    .hint b { display: block; margin-bottom: 4px; }
+    .hint p { margin: 0; color: var(--muted); }
+    .hint a { font-weight: 600; }
+    .first { margin-top: 18px; color: var(--muted); font-size: .98rem; }
+    section { padding: 34px 0; }
+    h2 { font-size: 1.5rem; letter-spacing: -.01em; margin: 0 0 22px; text-align: center; }
+    .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; padding: 0; margin: 0; list-style: none; counter-reset: n; }
+    .steps li { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 24px; counter-increment: n; box-shadow: 0 1px 3px rgba(16, 24, 40, .05); }
+    .steps li::before { content: counter(n); display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; margin-bottom: 14px; }
+    .steps strong { display: block; font-size: 1.08rem; margin-bottom: 4px; }
+    .steps p { margin: 0; color: var(--muted); font-size: .97rem; }
+    .install { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: clamp(22px, 4vw, 40px); }
+    .install ol { margin: 0 0 24px; padding-left: 22px; display: grid; gap: 12px; }
+    .install li::marker { font-weight: 700; color: var(--accent); }
+    .install .note { color: var(--muted); font-size: .95rem; margin: 0; }
+    .center { text-align: center; }
+    kbd { font: inherit; font-weight: 600; background: var(--bg); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 0 6px; }
+    footer { padding: 30px 0 50px; color: var(--muted); font-size: .9rem; text-align: center; }
+  </style>
+</head>
+<body>
+  <header class="wrap">
+    <div class="brand"><img src="icon.svg" alt="" width="32" height="32"> Publicador de videos</div>
+  </header>
+
+  <main class="wrap">
+    <div class="hero">
+      <img src="icon.svg" alt="">
+      <h1>Los videos del grupo de WhatsApp, publicados en TikTok</h1>
+      <p class="sub">Sin descargarlos uno por uno ni copiar y pegar descripciones. Revisás la lista, tocás Publicar y listo.</p>
+      <a class="btn primary" id="open" href="tiktokpublisher://open">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
+        Abrir el programa
+      </a>
+      <div class="hint" id="asked" hidden role="status">
+        <b>Si el navegador pregunta «¿Abrir Publicador de videos?», tocá Abrir.</b>
+        <p>Podés marcar «Permitir siempre» para que no vuelva a preguntar. El programa se abre en su propia ventana.</p>
+      </div>
+      <div class="hint warn" id="missing" hidden role="status">
+        <b>¿No se abrió nada?</b>
+        <p>Seguramente falta instalarlo en esta computadora. <a href="#instalar">Mirá cómo instalarlo</a> (se hace una sola vez).</p>
+      </div>
+      <p class="first">¿Es la primera vez? <a href="#instalar">Instalalo primero</a>.</p>
+    </div>
+
+    <section aria-labelledby="como">
+      <h2 id="como">Cómo se usa</h2>
+      <ol class="steps">
+        <li><strong>Abrí el programa</strong><p>Con el botón de arriba o con el ícono <b>Publicador de videos</b> del escritorio.</p></li>
+        <li><strong>Revisá los videos</strong><p>Aparecen solos los últimos que llegaron al grupo, sin repetir los que ya publicaste. Podés mirarlos y cambiar la descripción.</p></li>
+        <li><strong>Tocá Publicar</strong><p>Se publican de a uno y van desapareciendo de la lista. Si alguno no se pudo confirmar, queda con un aviso.</p></li>
+      </ol>
+    </section>
+
+    <section id="instalar" aria-labelledby="inst-title">
+      <h2 id="inst-title">Instalación (una sola vez)</h2>
+      <div class="install">
+        <ol>
+          <li><b>Descargá el programa</b> con el botón de abajo.</li>
+          <li>Abrí la carpeta <b>Descargas</b>, hacé clic derecho en el archivo descargado y elegí <b>Extraer todo…</b> → <b>Extraer</b>.</li>
+          <li>Dentro de la carpeta, hacé doble clic en <b>Instalar</b>. Si Windows muestra «Windows protegió su PC», tocá <b>Más información</b> y después <b>Ejecutar de todas formas</b>.</li>
+          <li>Esperá unos minutos. Cuando termine, se abre el programa solo y aparece el ícono <b>Publicador de videos</b> en el escritorio.</li>
+          <li>La primera vez, el programa te guía para conectar TikTok, vincular WhatsApp con el celular y elegir el grupo.</li>
+        </ol>
+        <p class="center"><a class="btn secondary" id="download" href="#">Descargar el programa</a></p>
+        <p class="note center">Funciona en Windows 10 y 11 con Microsoft Edge. No guarda nada fuera de tu computadora.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>Publicador de videos · los videos y las sesiones quedan solo en tu computadora.</footer>
+
+  <script>
+    // Enlace de descarga del repositorio de GitHub donde vive esta página.
+    (function () {
+      var host = location.hostname, path = location.pathname.split("/").filter(Boolean);
+      var link = document.getElementById("download");
+      if (/\.github\.io$/.test(host) && path.length) {
+        link.href = "https://github.com/" + host.split(".")[0] + "/" + path[0] + "/archive/refs/heads/main.zip";
+      } else {
+        link.href = "https://github.com/";
+      }
+    })();
+    // Si el programa se abre, el navegador pierde el foco. Si no, avisamos que falta instalarlo.
+    document.getElementById("open").addEventListener("click", function () {
+      var asked = document.getElementById("asked"), missing = document.getElementById("missing");
+      asked.hidden = false; missing.hidden = true;
+      var left = false;
+      var onBlur = function () { left = true; };
+      window.addEventListener("blur", onBlur, {once: true});
+      setTimeout(function () {
+        window.removeEventListener("blur", onBlur);
+        if (!left && document.hasFocus()) { missing.hidden = false; }
+      }, 4000);
+    });
+  </script>
+</body>
+</html>

@@ -1,9 +1,7 @@
 import asyncio
 import base64
-import ctypes
 import hashlib
 import hmac
-import html
 import json
 import os
 import secrets
@@ -16,23 +14,32 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from playwright.async_api import Error as BrowserError
-from starlette.staticfiles import StaticFiles
 
 from engine import Studio, TikTokError
 from upload import stage_file
 
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+DATA = Path(os.environ.get("TP_DATA") or ROOT / "data")
 STAGING = DATA / "staging"
-LOCAL = "http://127.0.0.1:8787"
-ORIGIN = os.environ.get("PUBLISHER_SITE_ORIGIN", LOCAL).rstrip("/")
+UI = ROOT / "ui"
+PORT = int(os.environ.get("TP_PORT", "8787"))
+LOCAL = f"http://127.0.0.1:{PORT}"
+COOKIE = "tp_ui"
 ACTIVE = ("preparing", "validating", "uploading", "processing", "verifying")
+UI_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; media-src 'self'; style-src 'self'; "
+        "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+    "Referrer-Policy": "no-referrer",
+}
 
 
 def db():
-    conn = sqlite3.connect(DATA / "publisher.sqlite3")
+    conn = sqlite3.connect(DATA / "publisher.sqlite3", timeout=10)
     conn.row_factory = sqlite3.Row
     return closing(conn)
 
@@ -52,7 +59,11 @@ def local_key():
     if not path.exists():
         with path.open("x", encoding="ascii") as file:
             file.write(secrets.token_urlsafe(32))
-    return path.read_text(encoding="ascii")
+    return path.read_text(encoding="ascii").strip()
+
+
+def ui_token(key):
+    return hmac.new(key.encode(), b"tiktok-publisher-ui", "sha256").hexdigest()
 
 
 def session_state(state, message=None):
@@ -74,8 +85,21 @@ def forget_session():
 session = {"state": "unlinked", "username": None, "avatar": None, "message": None}
 operation = None
 operation_type = None
-approval_in_progress = False
+tickets = {}
 engine = Studio(DATA / "profile")
+
+
+def migrate():
+    execute("""CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY, filename TEXT NOT NULL, caption TEXT NOT NULL, privacy TEXT NOT NULL,
+        username TEXT NOT NULL, created REAL NOT NULL, finished REAL, status TEXT NOT NULL,
+        error TEXT, video_id TEXT, url TEXT, fingerprint TEXT NOT NULL, idem TEXT UNIQUE
+    )""")
+    columns = {row["name"] for row in rows("PRAGMA table_info(jobs)")}
+    if "media" not in columns:
+        execute("ALTER TABLE jobs ADD COLUMN media TEXT")
+    execute("UPDATE jobs SET media = substr(idem, 4) WHERE media IS NULL AND idem LIKE 'wa-%' AND length(idem) = 67")
+    execute("CREATE INDEX IF NOT EXISTS jobs_media ON jobs(media)")
 
 
 @asynccontextmanager
@@ -83,16 +107,12 @@ async def lifespan(app):
     DATA.mkdir(exist_ok=True)
     STAGING.mkdir(exist_ok=True)
     app.state.key = local_key()
-    execute("""CREATE TABLE IF NOT EXISTS jobs (
-        id TEXT PRIMARY KEY, filename TEXT NOT NULL, caption TEXT NOT NULL, privacy TEXT NOT NULL,
-        username TEXT NOT NULL, created REAL NOT NULL, finished REAL, status TEXT NOT NULL,
-        error TEXT, video_id TEXT, url TEXT, fingerprint TEXT NOT NULL, idem TEXT UNIQUE
-    )""")
+    migrate()
     execute("""UPDATE jobs SET status = CASE WHEN status IN ('processing','verifying')
-        THEN 'pending' ELSE 'error' END, finished = ?, error = 'El backend se interrumpió.'
+        THEN 'pending' ELSE 'error' END, finished = ?, error = 'El programa se cerró mientras publicaba.'
         WHERE status IN ('preparing','validating','uploading','processing','verifying')""", (time.time(),))
     for candidate in STAGING.glob("*.mp4"):
-        candidate.unlink()
+        candidate.unlink(missing_ok=True)
     if (DATA / "account").exists():
         saved = (DATA / "account").read_text(encoding="utf-8")
         try:
@@ -103,7 +123,8 @@ async def lifespan(app):
             account = {"username": saved}
         session["username"] = account.get("username")
         session["avatar"] = account.get("avatar")
-        session_state("saved", "La sesión guardada se comprueba al usar TikTok.")
+        session_state("saved")
+    whatsapp_startup()
     try:
         yield
     finally:
@@ -113,103 +134,102 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
 @app.middleware("http")
 async def local_requests(request, call_next):
-    if request.headers.get("host") != "127.0.0.1:8787":
+    if request.headers.get("host") != f"127.0.0.1:{PORT}":
         return HTMLResponse("Host inválido.", 400)
     response = await call_next(request)
-    response.headers["Cache-Control"] = "no-store"
+    response.headers.setdefault("Cache-Control", "no-store")
     response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
     return response
 
 
-def authorized(request):
+def script_client(request):
+    """Programas locales (launcher, scripts): sin Origin ni cabeceras de navegador."""
     received = request.headers.get("authorization", "")
-    origin = request.headers.get("origin")
-    key = request.app.state.key
-    if trusted_bridge(request):
-        expected = bridge_key(key)
-    else:
-        expected = key if origin is None and not request.headers.get("sec-fetch-site") else ""
-    if not expected or not hmac.compare_digest(received.encode(), f"Bearer {expected}".encode()):
-        raise HTTPException(401, "Abr? el sitio y vincul? esta PC.")
-
-
-def trusted_bridge(request):
     return (
-        request.headers.get("origin") in (LOCAL, None)
-        and request.headers.get("sec-fetch-site") == "same-origin"
-        and request.headers.get("x-publisher-bridge") == "1"
+        request.headers.get("origin") is None
+        and not request.headers.get("sec-fetch-site")
+        and hmac.compare_digest(received.encode(), f"Bearer {request.app.state.key}".encode())
     )
 
 
-def bridge_key(key):
-    return hmac.new(key.encode(), ORIGIN.encode(), "sha256").hexdigest()
-
-
-@app.get("/bridge")
-async def bridge():
-    return HTMLResponse(
-        '<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" '
-        'content="width=device-width,initial-scale=1"><title>Vincular TikTok Publisher</title>'
-        '<link rel="stylesheet" href="/bridge.css"><script src="/bridge.js" defer></script></head>'
-        f'<body data-origin="{html.escape(ORIGIN)}"><main><h1>Vincular esta PC</h1>'
-        '<p id="status" role="status">Esperando a TikTok Publisher.</p>'
-        '<button id="approve" disabled>Aprobar v?nculo</button></main></body></html>',
-        headers={
-            "Content-Security-Policy": "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'",
-            "Referrer-Policy": "no-referrer",
-        },
+def ui_client(request):
+    """La ventana del programa: cookie propia y solicitudes del mismo origen."""
+    cookie = request.cookies.get(COOKIE, "")
+    if not cookie or not hmac.compare_digest(cookie, ui_token(request.app.state.key)):
+        return False
+    return (
+        request.headers.get("sec-fetch-site") in (None, "same-origin", "none")
+        and request.headers.get("origin") in (None, LOCAL)
     )
 
 
-@app.get("/bridge.js")
-async def bridge_script():
-    return FileResponse(ROOT / "bridge.js", media_type="text/javascript")
-
-
-@app.get("/bridge.css")
-async def bridge_style():
-    return FileResponse(ROOT / "bridge.css", media_type="text/css")
-
-
-@app.post("/bridge/approve")
-async def approve(request: Request):
-    global approval_in_progress
-    if request.headers.get("origin") != LOCAL or not trusted_bridge(request):
-        raise HTTPException(403, "El vínculo debe aprobarse en la ventana local.")
-    if approval_in_progress:
-        raise HTTPException(409, "Ya hay una solicitud de vínculo abierta.")
-    approval_in_progress = True
-    try:
-        if not await asyncio.to_thread(approve_on_desktop):
-            raise HTTPException(403, "Vínculo rechazado.")
-        return {"key": bridge_key(request.app.state.key)}
-    finally:
-        approval_in_progress = False
-
-
-def approve_on_desktop():
-    options = 0x04 | 0x20 | 0x100 | 0x10000 | 0x40000
-    return ctypes.windll.user32.MessageBoxW(
-        None, f"¿Querés permitir que {ORIGIN} use TikTok Publisher en esta PC?",
-        "TikTok Publisher", options,
-    ) == 6
+def authorized(request):
+    if not (ui_client(request) or script_client(request)):
+        raise HTTPException(401, "Abrí el programa desde el acceso directo o desde la página.")
 
 
 @app.get("/health")
 async def health():
-    return {"ok": True}
+    return {"ok": True, "app": "tiktok-publisher"}
+
+
+@app.post("/api/local/ticket")
+async def ticket(request: Request):
+    if not script_client(request):
+        raise HTTPException(403, "Solo el lanzador local puede abrir la ventana.")
+    now = time.monotonic()
+    for value, expires in list(tickets.items()):
+        if expires < now:
+            tickets.pop(value, None)
+    value = secrets.token_urlsafe(24)
+    tickets[value] = now + 120
+    return {"ticket": value}
+
+
+@app.get("/enter")
+async def enter(request: Request, t: str = ""):
+    expires = tickets.pop(t, None)
+    if expires is None or expires < time.monotonic():
+        return RedirectResponse("/", 303)
+    response = RedirectResponse("/", 303)
+    response.set_cookie(
+        COOKIE, ui_token(request.app.state.key), max_age=400 * 24 * 3600,
+        httponly=True, samesite="strict", path="/",
+    )
+    return response
+
+
+@app.get("/")
+async def home(request: Request):
+    if ui_client(request):
+        return FileResponse(UI / "index.html", media_type="text/html", headers=UI_HEADERS)
+    return FileResponse(UI / "locked.html", media_type="text/html", headers=UI_HEADERS)
+
+
+app.mount("/ui", StaticFiles(directory=UI), name="ui")
 
 
 @app.post("/api/local/stop")
 async def stop(request: Request):
-    authorized(request)
-    if trusted_bridge(request):
+    if not script_client(request):
         raise HTTPException(403, "Usá el script local.")
     reserve()
     request.app.state.stop()
     return {"stopping": True}
+
+
+def busy():
+    return operation is not None and not operation.done()
+
+
+def reserve():
+    if busy():
+        raise HTTPException(409, "Esperá a que termine lo que se está haciendo.")
 
 
 @app.get("/api/status")
@@ -219,15 +239,6 @@ async def status(request: Request):
     authorized(request)
     active_job = rows("SELECT id FROM jobs WHERE finished IS NULL LIMIT 1")
     return {"session": session, "busy": busy(), "job": active_job[0]["id"] if active_job else None}
-
-
-def busy():
-    return operation is not None and not operation.done()
-
-
-def reserve():
-    if busy():
-        raise HTTPException(409, "Ya hay una operación en curso.")
 
 
 async def login_task():
@@ -243,7 +254,7 @@ async def login_task():
     except TikTokError as error:
         session_state(error.state, str(error))
     except (BrowserError, OSError):
-        session_state("error", "No se pudo abrir o verificar la sesión en Edge.")
+        session_state("error", "No se pudo abrir TikTok en Edge. Cerrá las ventanas de Edge del programa y probá de nuevo.")
 
 
 @app.post("/api/session/login", status_code=202)
@@ -251,7 +262,7 @@ async def login(request: Request):
     global operation, operation_type
     authorized(request)
     reserve()
-    session_state("authenticating", "Abriendo TikTok en Edge.")
+    session_state("authenticating", "Se abrió una ventana de Edge con TikTok.")
     operation_type = "login"
     operation = asyncio.create_task(login_task())
     return {"accepted": True}
@@ -267,7 +278,7 @@ async def logout(request: Request):
     try:
         forget_session()
     except OSError as error:
-        session_state("error", "Cerrá la ventana dedicada de Edge y volvé a intentar.")
+        session_state("error", "Cerrá la ventana de Edge de TikTok y probá de nuevo.")
         raise HTTPException(409, session["message"]) from error
     return {"session": session}
 
@@ -277,7 +288,7 @@ def update_job(identifier, state, *, error=None, video_id=None, url=None):
             (state, error, video_id, url, None if state in ACTIVE else time.time(), identifier))
 
 
-async def publish_task(identifier, path, caption, privacy, handle):
+async def publish_task(identifier, path, caption, privacy, handle, *, browser=None, keep=False, allow_duplicate=False):
     stage = "preparing"
 
     def update(state):
@@ -286,22 +297,32 @@ async def publish_task(identifier, path, caption, privacy, handle):
         stage = state
 
     try:
-        async with asyncio.timeout(420):
-            video_id, url = await engine.publish(path, caption, privacy, handle, update)
+        async with asyncio.timeout(480):
+            if browser is None:
+                video_id, url = await engine.publish(path, caption, privacy, handle, update)
+            else:
+                video_id, url = await engine.publish_in(
+                    *browser, path, caption, privacy, handle, update, allow_duplicate=allow_duplicate)
         update_job(identifier, "published", video_id=video_id, url=url)
     except TikTokError as error:
         if error.state in ("expired", "verification"):
             session_state(error.state, str(error))
-        state = "pending" if stage in ("processing", "verifying") or error.state == "pending" else "error"
+        if error.state == "duplicate":
+            state = "duplicate"
+        elif stage in ("processing", "verifying") or error.state == "pending":
+            state = "pending"
+        else:
+            state = "error"
         update_job(identifier, state, error=str(error))
     except (BrowserError, TimeoutError, OSError, asyncio.CancelledError):
         state = "pending" if stage in ("processing", "verifying") else "error"
         update_job(identifier, state, error=(
-            "Verificá el resultado en TikTok Studio." if state == "pending"
-            else "TikTok Studio tardó demasiado, se cerró o cambió su interfaz."
+            "TikTok no confirmó la publicación a tiempo." if state == "pending"
+            else "TikTok tardó demasiado o la ventana de Edge se cerró."
         ))
     finally:
-        path.unlink(missing_ok=True)
+        if not keep:
+            path.unlink(missing_ok=True)
 
 
 @app.post("/api/publish", status_code=202)
@@ -346,7 +367,7 @@ async def publish(request: Request):
             operation = None
 
 
-FIELDS = "id, filename, caption, privacy, username, created, finished, status, error, video_id, url"
+FIELDS = "id, filename, caption, privacy, username, created, finished, status, error, video_id, url, media"
 
 
 @app.get("/api/jobs/{identifier}")
@@ -364,11 +385,22 @@ async def history(request: Request):
     return rows(f"SELECT {FIELDS} FROM jobs ORDER BY created DESC LIMIT 100")
 
 
-@app.get("/")
-async def site():
-    if ORIGIN != LOCAL:
-        return RedirectResponse(ORIGIN)
-    return FileResponse(ROOT / 'site' / 'dist' / 'index.html')
+@app.get("/api/overview")
+async def overview(request: Request):
+    """Todo lo que la ventana necesita en una sola consulta."""
+    authorized(request)
+    return {
+        "session": session,
+        "busy": busy(),
+        "operation": operation_type if busy() else None,
+        "wa": whatsapp_snapshot(),
+        "history": rows(
+            "SELECT id, caption, privacy, created, finished, status, url FROM jobs "
+            "WHERE status IN ('published','pending','duplicate') ORDER BY created DESC LIMIT 40"
+        ),
+    }
 
 
-app.mount('/', StaticFiles(directory=ROOT / 'site' / 'dist'), name='site')
+from whatsapp_api import router as whatsapp_router, snapshot as whatsapp_snapshot, startup as whatsapp_startup  # noqa: E402
+
+app.include_router(whatsapp_router)

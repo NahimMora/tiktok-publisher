@@ -45,9 +45,9 @@ class Studio:
     async def navigate(page, url):
         response = await page.goto(url, wait_until="domcontentloaded", timeout=25_000)
         if response and response.status in (403, 429):
-            raise TikTokError("TikTok restringió el acceso. Revisá la sesión.", "verification")
+            raise TikTokError("TikTok bloqueó el acceso por un momento. Esperá unos minutos y volvé a conectar TikTok.", "verification")
         if response and response.status >= 400:
-            raise TikTokError("TikTok Studio devolvió un error.")
+            raise TikTokError("TikTok no respondió bien. Probá de nuevo en unos minutos.")
 
     @staticmethod
     async def username(page):
@@ -116,19 +116,19 @@ class Studio:
                 else:
                     update("authenticating", "Iniciá sesión en la ventana de TikTok.")
                 await asyncio.sleep(2)
-        raise TikTokError("Terminó el tiempo de inicio de sesión.")
+        raise TikTokError("Pasó mucho tiempo sin iniciar sesión. Tocá Conectar TikTok para intentarlo de nuevo.")
 
     async def check(self, ctx, page):
         if not await self.has_session(ctx):
-            raise TikTokError("TikTok requiere que vuelvas a iniciar sesión.", "expired")
+            raise TikTokError("TikTok cerró la sesión. Volvé a conectar TikTok.", "expired")
         if await self.challenge(page):
-            raise TikTokError("TikTok solicitó una verificación. Usá Reconectar.", "verification")
+            raise TikTokError("TikTok pidió una verificación de seguridad. Volvé a conectar TikTok y completala.", "verification")
         if await self.restricted(page):
-            raise TikTokError("TikTok restringió las publicaciones de esta cuenta.", "verification")
+            raise TikTokError("TikTok está limitando las publicaciones de esta cuenta. Esperá antes de seguir.", "verification")
         if "/login" in urlparse(page.url).path:
-            raise TikTokError("TikTok requiere que vuelvas a iniciar sesión.", "expired")
+            raise TikTokError("TikTok cerró la sesión. Volvé a conectar TikTok.", "expired")
         if urlparse(page.url).hostname != "www.tiktok.com":
-            raise TikTokError("TikTok redirigió a una página inesperada.")
+            raise TikTokError("TikTok abrió una página inesperada. Probá de nuevo.")
 
     @staticmethod
     async def videos(page, handle):
@@ -185,7 +185,7 @@ class Studio:
                     await page.keyboard.insert_text(line)
             actual = await editor.inner_text()
         if " ".join(actual.split()) != " ".join(caption.split()):
-            raise TikTokError("TikTok Studio no conservó la descripción ingresada.")
+            raise TikTokError("TikTok no aceptó bien la descripción. Probá de nuevo.")
 
     async def verify_detail(self, ctx, url, caption):
         words = self.caption_words(caption)
@@ -229,7 +229,7 @@ class Studio:
             await combo.click()
             await page.get_by_text(wanted).last.click()
         if not wanted.fullmatch((await combo.inner_text()).strip()):
-            raise TikTokError("TikTok Studio no conservó la opción de privacidad elegida.")
+            raise TikTokError("No se pudo elegir quién puede ver el video. Probá de nuevo.")
 
     async def assert_account(self, ctx, page, handle):
         await self.navigate(page, BASE)
@@ -237,84 +237,87 @@ class Studio:
         for _ in range(25):
             active = await self.username(page)
             if active and active.casefold() != handle.casefold():
-                raise TikTokError("La cuenta activa cambió. Usá Reconectar.", "expired")
+                raise TikTokError("En Edge hay otra cuenta de TikTok abierta. Volvé a conectar TikTok.", "expired")
             if active:
                 return
             await asyncio.sleep(1)
-        raise TikTokError("No se pudo verificar la cuenta activa. Usá Reconectar.", "expired")
+        raise TikTokError("No se pudo comprobar la cuenta de TikTok. Volvé a conectar TikTok.", "expired")
 
     async def publish(self, path, caption, privacy, handle, update):
         async with self.browser() as (ctx, page):
-            update("validating")
-            await self.navigate(page, CONTENT)
+            return await self.publish_in(ctx, page, path, caption, privacy, handle, update)
+
+    async def publish_in(self, ctx, page, path, caption, privacy, handle, update, allow_duplicate=False):
+        update("validating")
+        await self.navigate(page, CONTENT)
+        await self.check(ctx, page)
+        try:
+            await page.locator('a[href*="/video/"]').first.wait_for(state="attached", timeout=25_000)
+        except Error:
+            pass
+        before = await self.videos(page, handle)
+        if not before:
+            await self.assert_account(ctx, page, handle)
+        normalized = " ".join(caption.split())
+        if not allow_duplicate and normalized and any(normalized in " ".join(text.split()) for _, text in before.values()):
+            raise TikTokError("En TikTok ya hay un video con esta misma descripción.", "duplicate")
+        await self.navigate(page, UPLOAD)
+        await self.check(ctx, page)
+        file_input = page.locator('input[type="file"]').first
+        await file_input.set_input_files(str(path), timeout=80_000)
+        update("uploading")
+        editor = page.locator(
+            '[contenteditable="true"][role="combobox"], [contenteditable="true"][role="textbox"]'
+        ).first
+        await editor.wait_for(state="visible", timeout=180_000)
+        await self.check(ctx, page)
+        await self.privacy(page, privacy)
+        post = page.locator('button[data-e2e="post_video_button"]').first
+        onboarding = page.get_by_role("button", name=re.compile(r"^(Got it|Entendido)$", re.I)).first
+        if await onboarding.is_visible():
             await self.check(ctx, page)
-            try:
-                await page.locator('a[href*="/video/"]').first.wait_for(state="attached", timeout=25_000)
-            except Error:
-                pass
-            before = await self.videos(page, handle)
-            if not before:
-                await self.assert_account(ctx, page, handle)
-            normalized = " ".join(caption.split())
-            if normalized and any(normalized in " ".join(text.split()) for _, text in before.values()):
-                raise TikTokError("Ya aparece un video con esa descripción en TikTok Studio. Revisá el historial antes de publicar.")
-            await self.navigate(page, UPLOAD)
+            await onboarding.click(timeout=4000)
+        await self.enter_caption(page, editor, caption)
+        await post.click(trial=True, timeout=180_000)
+        await self.check(ctx, page)
+        update("processing")
+        await post.click()
+        update("verifying")
+        confirmed = False
+        confirmed_dialog = False
+        listing = None
+        inspected = set()
+        for attempt in range(30):
             await self.check(ctx, page)
-            file_input = page.locator('input[type="file"]').first
-            await file_input.set_input_files(str(path), timeout=80_000)
-            update("uploading")
-            editor = page.locator(
-                '[contenteditable="true"][role="combobox"], [contenteditable="true"][role="textbox"]'
+            final = page.get_by_role("dialog").get_by_role(
+                "button", name=re.compile(r"^(Post now|Publicar ahora)$", re.I)
             ).first
-            await editor.wait_for(state="visible", timeout=180_000)
-            await self.check(ctx, page)
-            await self.privacy(page, privacy)
-            post = page.locator('button[data-e2e="post_video_button"]').first
-            onboarding = page.get_by_role("button", name=re.compile(r"^(Got it|Entendido)$", re.I)).first
-            if await onboarding.is_visible():
-                await self.check(ctx, page)
-                await onboarding.click(timeout=4000)
-            await self.enter_caption(page, editor, caption)
-            await post.click(trial=True, timeout=180_000)
-            await self.check(ctx, page)
-            update("processing")
-            await post.click()
-            update("verifying")
-            confirmed = False
-            confirmed_dialog = False
-            listing = None
-            inspected = set()
-            for attempt in range(30):
-                await self.check(ctx, page)
-                final = page.get_by_role("dialog").get_by_role(
-                    "button", name=re.compile(r"^(Post now|Publicar ahora)$", re.I)
-                ).first
-                if not confirmed_dialog and await final.is_visible():
-                    confirmed_dialog = True
-                    await final.click(timeout=8000)
-                notice = page.get_by_text(re.compile(
-                    r"^(Video published|Your video has been (published|posted)|Video publicado|Tu video se publicó)[.!]?$", re.I
-                )).first
-                confirmed = confirmed or await notice.is_visible()
-                if listing is None and attempt >= 4 and "/tiktokstudio/content" not in urlparse(page.url).path:
-                    listing = await ctx.new_page()
-                    await self.navigate(listing, CONTENT)
-                if listing is not None and attempt in (10, 18, 25):
-                    await self.navigate(listing, CONTENT)
-                results = page if "/tiktokstudio/content" in urlparse(page.url).path else listing
-                if results and (before or confirmed):
-                    await self.check(ctx, results)
-                    for video_id, (url, text) in (await self.videos(results, handle)).items():
-                        if video_id in before or not normalized:
-                            continue
-                        if normalized in " ".join(text.split()):
-                            return video_id, url
-                        if video_id not in inspected and len(inspected) < 4:
-                            inspected.add(video_id)
-                            try:
-                                if await self.verify_detail(ctx, url, caption):
-                                    return video_id, url
-                            except (Error, TikTokError):
-                                pass
-                await asyncio.sleep(2)
-        raise TikTokError("Revisá TikTok Studio antes de volver a publicar.", "pending")
+            if not confirmed_dialog and await final.is_visible():
+                confirmed_dialog = True
+                await final.click(timeout=8000)
+            notice = page.get_by_text(re.compile(
+                r"^(Video published|Your video has been (published|posted)|Video publicado|Tu video se publicó)[.!]?$", re.I
+            )).first
+            confirmed = confirmed or await notice.is_visible()
+            if listing is None and attempt >= 4 and "/tiktokstudio/content" not in urlparse(page.url).path:
+                listing = await ctx.new_page()
+                await self.navigate(listing, CONTENT)
+            if listing is not None and attempt in (10, 18, 25):
+                await self.navigate(listing, CONTENT)
+            results = page if "/tiktokstudio/content" in urlparse(page.url).path else listing
+            if results and (before or confirmed):
+                await self.check(ctx, results)
+                for video_id, (url, text) in (await self.videos(results, handle)).items():
+                    if video_id in before or not normalized:
+                        continue
+                    if normalized in " ".join(text.split()):
+                        return video_id, url
+                    if video_id not in inspected and len(inspected) < 4:
+                        inspected.add(video_id)
+                        try:
+                            if await self.verify_detail(ctx, url, caption):
+                                return video_id, url
+                        except (Error, TikTokError):
+                            pass
+            await asyncio.sleep(2)
+        raise TikTokError("TikTok no confirmó la publicación a tiempo.", "pending")

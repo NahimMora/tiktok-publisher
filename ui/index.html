@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Publicador de videos</title>
+  <link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/ui/icon.svg" alt="" width="32" height="32">
+      <div>
+        <strong>Publicador de videos</strong>
+        <span>De WhatsApp a TikTok</span>
+      </div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pill-tiktok"><span class="dot"></span><span class="pill-text">TikTok</span></span>
+      <span class="pill" id="pill-wa"><span class="dot"></span><span class="pill-text">WhatsApp</span></span>
+      <details class="menu" id="menu">
+        <summary aria-label="Más opciones">Opciones</summary>
+        <div class="menu-list">
+          <button type="button" data-action="change-group">Cambiar el grupo de WhatsApp</button>
+          <button type="button" data-action="tiktok-login">Volver a conectar TikTok</button>
+          <button type="button" data-action="tiktok-logout">Cerrar sesión de TikTok</button>
+          <button type="button" data-action="wa-logout">Desvincular WhatsApp</button>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  <main>
+    <div class="offline" id="offline" hidden>
+      <h2>El programa no responde</h2>
+      <p>Puede que se haya cerrado. Abrilo de nuevo desde el ícono <b>Publicador de videos</b> del escritorio.</p>
+      <button class="btn primary" type="button" id="offline-retry">Probar de nuevo</button>
+    </div>
+
+    <!-- Pasos de configuración: aparecen solo si falta algo -->
+    <section class="setup" id="setup" hidden aria-labelledby="setup-title">
+      <h1 id="setup-title">Preparemos todo</h1>
+      <p class="lead">Esto se hace una sola vez. Después solo vas a tener que tocar <b>Publicar</b>.</p>
+      <ol class="steps">
+        <li class="step" id="step-tiktok">
+          <span class="step-num">1</span>
+          <div class="step-body">
+            <h2>Conectá tu cuenta de TikTok</h2>
+            <p class="step-text" id="tiktok-text">Se abre una ventana de Edge con TikTok. Iniciá sesión ahí como siempre; cuando termines, se cierra sola.</p>
+            <button class="btn primary" type="button" id="tiktok-connect">Conectar TikTok</button>
+          </div>
+          <span class="step-done" aria-hidden="true">✓</span>
+        </li>
+        <li class="step" id="step-wa">
+          <span class="step-num">2</span>
+          <div class="step-body">
+            <h2>Vinculá WhatsApp</h2>
+            <p class="step-text" id="wa-text">Vas a escanear un código con el celular, igual que en WhatsApp Web.</p>
+            <button class="btn primary" type="button" id="wa-connect">Mostrar el código</button>
+            <div class="qr" id="qr" hidden>
+              <img id="qr-img" width="240" height="240" alt="Código QR para vincular WhatsApp">
+              <ol class="howto">
+                <li>Abrí <b>WhatsApp</b> en el celular.</li>
+                <li>Tocá <b>⋮</b> (o <b>Configuración</b> en iPhone) y entrá a <b>Dispositivos vinculados</b>.</li>
+                <li>Tocá <b>Vincular un dispositivo</b> y apuntá la cámara a este código.</li>
+              </ol>
+            </div>
+          </div>
+          <span class="step-done" aria-hidden="true">✓</span>
+        </li>
+        <li class="step" id="step-group">
+          <span class="step-num">3</span>
+          <div class="step-body">
+            <h2>Elegí el grupo donde llegan los videos</h2>
+            <p class="step-text" id="group-text">Vamos a traer los videos de ese grupo.</p>
+            <div class="row" id="group-row">
+              <select id="group-select" aria-label="Grupo de WhatsApp"></select>
+              <button class="btn primary" type="button" id="group-save">Usar este grupo</button>
+              <button class="btn ghost" type="button" id="group-cancel" hidden>Cancelar</button>
+            </div>
+          </div>
+          <span class="step-done" aria-hidden="true">✓</span>
+        </li>
+      </ol>
+    </section>
+
+    <!-- Cola de videos -->
+    <section class="queue" id="queue" hidden aria-labelledby="queue-title">
+      <div class="banner" id="banner" hidden role="status" aria-live="polite">
+        <div class="banner-main">
+          <span class="spinner" id="banner-spinner" aria-hidden="true"></span>
+          <div>
+            <strong id="banner-title"></strong>
+            <p id="banner-text"></p>
+          </div>
+        </div>
+        <div class="banner-side">
+          <div class="bar" id="banner-bar" hidden><span></span></div>
+          <button class="btn ghost" type="button" id="batch-stop" hidden>Frenar después de este video</button>
+          <button class="btn ghost" type="button" id="banner-close" hidden>Entendido</button>
+        </div>
+      </div>
+
+      <div class="queue-head">
+        <div>
+          <h1 id="queue-title">Videos para publicar</h1>
+          <p class="lead" id="queue-sub"></p>
+        </div>
+        <button class="btn secondary" type="button" id="fetch">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Buscar videos nuevos</span>
+        </button>
+      </div>
+
+      <div class="empty" id="empty" hidden>
+        <div class="empty-icon" aria-hidden="true">✓</div>
+        <h2 id="empty-title">No hay videos para publicar</h2>
+        <p id="empty-text">Cuando lleguen videos nuevos al grupo, tocá <b>Buscar videos nuevos</b>.</p>
+      </div>
+
+      <div class="grid" id="grid"></div>
+    </section>
+
+    <details class="history" id="history" hidden>
+      <summary>Publicados recientemente <span id="history-count"></span></summary>
+      <ul id="history-list"></ul>
+    </details>
+  </main>
+
+  <!-- Barra para publicar -->
+  <footer class="actionbar" id="actionbar" hidden>
+    <div class="actionbar-inner">
+      <div class="who">
+        <span class="who-label">¿Quién los va a poder ver?</span>
+        <div class="segmented" role="radiogroup" aria-label="Quién puede ver los videos">
+          <label><input type="radio" name="privacy" value="public" checked><span>Todos</span></label>
+          <label><input type="radio" name="privacy" value="private"><span>Solo yo</span></label>
+        </div>
+      </div>
+      <div class="go">
+        <span class="go-note" id="go-note"></span>
+        <button class="btn primary big" type="button" id="publish">Publicar</button>
+      </div>
+    </div>
+  </footer>
+
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <ul class="confirm-tips">
+        <li>Se van a publicar de a uno, en el orden de la lista.</li>
+        <li>Se abre una ventana de Edge con TikTok: <b>no la cierres</b> hasta que termine.</li>
+        <li>Podés seguir usando la computadora mientras tanto.</li>
+      </ul>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel">Cancelar</button>
+        <button class="btn primary" value="ok" id="confirm-ok">Sí, publicar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="alert" hidden></div>
+
+  <template id="card-template">
+    <article class="card">
+      <div class="media">
+        <video preload="metadata" controls playsinline></video>
+        <span class="order"></span>
+      </div>
+      <div class="card-body">
+        <div class="card-top">
+          <label class="include"><input type="checkbox" checked><span>Publicar</span></label>
+          <span class="date"></span>
+        </div>
+        <div class="notice" hidden>
+          <p class="notice-text"></p>
+          <div class="notice-actions"></div>
+        </div>
+        <div class="working" hidden><span class="spinner small" aria-hidden="true"></span><span class="working-text"></span></div>
+        <textarea rows="4" maxlength="2200" placeholder="Escribí la descripción para TikTok"></textarea>
+        <div class="card-meta"><span class="missing" hidden>Falta la descripción</span><span class="count"></span></div>
+        <button class="link remove" type="button">Quitar de la lista</button>
+      </div>
+    </article>
+  </template>
+</body>
+</html>

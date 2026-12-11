@@ -1,7 +1,6 @@
 import contextlib
-import hashlib
-import hmac
 import json
+import os
 import socket
 import tempfile
 import threading
@@ -11,10 +10,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import uvicorn
+os.environ["TP_NO_WORKER"] = "1"
 
-import server
-from engine import TikTokError
+import uvicorn  # noqa: E402
+
+import server  # noqa: E402
+from engine import TikTokError  # noqa: E402
 
 
 class TestEngine:
@@ -30,16 +31,20 @@ class TestEngine:
         raise TikTokError("Confirmación pendiente en esta prueba local.", "pending")
 
 
-class ApiTest(unittest.TestCase):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class ServerCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        original = server.DATA, server.STAGING, server.engine, server.approve_on_desktop
+        original = server.DATA, server.STAGING, server.engine
         self.addCleanup(self.restore, original)
         server.DATA = Path(self.temp.name)
         server.STAGING = server.DATA / "staging"
         server.engine = TestEngine()
-        server.approve_on_desktop = lambda: True
         self.listen = socket.socket()
         self.addCleanup(self.listen.close)
         self.listen.bind(("127.0.0.1", 0))
@@ -55,6 +60,7 @@ class ApiTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(self.uvicorn.started)
         self.key = (server.DATA / "api-key").read_text()
+        self.script = {"Authorization": "Bearer " + self.key}
 
     def stop(self, worker):
         self.uvicorn.should_exit = True
@@ -63,16 +69,17 @@ class ApiTest(unittest.TestCase):
 
     @staticmethod
     def restore(original):
-        server.DATA, server.STAGING, server.engine, server.approve_on_desktop = original
+        server.DATA, server.STAGING, server.engine = original
         server.session.update(state="unlinked", username=None, message=None, avatar=None)
 
-    def request(self, path, *, data=None, headers=None, expected=200):
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}" + path, data=data)
-        req.add_header("Host", "127.0.0.1:8787")
+    def request(self, path, *, data=None, headers=None, expected=200, method=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}" + path, data=data, method=method)
+        req.add_header("Host", f"127.0.0.1:{server.PORT}")
         for name, value in (headers or {}).items():
             req.add_header(name, value)
+        opener = urllib.request.build_opener(NoRedirect)
         try:
-            response = urllib.request.urlopen(req, timeout=8)
+            response = opener.open(req, timeout=8)
         except urllib.error.HTTPError as error:
             response = error
         with contextlib.closing(response):
@@ -82,18 +89,44 @@ class ApiTest(unittest.TestCase):
                 body = json.loads(body)
             return body, response.headers
 
-    def test_pair_login_publish_replay_and_cleanup(self):
+    def post(self, path, payload=None, headers=None, expected=200):
+        merged = {**(headers or {}), "Content-Type": "application/json"}
+        return self.request(path, data=json.dumps(payload or {}).encode(), headers=merged, expected=expected)
+
+    def window(self):
+        """Simula el launcher: pide un ticket y abre la ventana con él."""
+        ticket, _ = self.request("/api/local/ticket", data=b"", headers=self.script)
+        _, headers = self.request("/enter?t=" + ticket["ticket"], expected=303)
+        cookie = headers["set-cookie"].split(";", 1)[0]
+        self.assertIn("HttpOnly", headers["set-cookie"])
+        self.assertIn("SameSite=strict", headers["set-cookie"])
+        return {"Cookie": cookie, "Sec-Fetch-Site": "same-origin", "Origin": server.LOCAL}
+
+
+class ApiTest(ServerCase):
+    def test_window_auth_rejects_other_sites(self):
         self.request("/health")
-        self.request("/api/history", expected=401)
-        host = {"Origin": server.LOCAL, "Sec-Fetch-Site": "same-origin", "X-Publisher-Bridge": "1"}
-        self.request("/bridge")
-        self.request("/bridge/approve", data=b"", headers={**host, "Origin": "https://otro.example"}, expected=403)
-        claimed, _ = self.request("/bridge/approve", data=b"", headers=host)
-        expected = hmac.new(self.key.encode(), server.ORIGIN.encode(), hashlib.sha256).hexdigest()
-        self.assertEqual(expected, claimed["key"])
-        good = {**host, "Authorization": "Bearer " + claimed["key"]}
-        bad = {**good, "Origin": "https://otro.example"}
-        self.request("/api/history", headers=bad, expected=401)
+        self.request("/api/overview", expected=401)
+        page, _ = self.request("/")
+        self.assertIn(b"tiktokpublisher://open", page)  # sin cookie: pantalla para abrir desde el ícono
+        self.request("/enter?t=inventado", expected=303)
+        # Un sitio web no puede pedir un ticket aunque conozca la ruta.
+        self.request("/api/local/ticket", data=b"", headers={**self.script, "Origin": "https://malo.example"}, expected=403)
+        ticket, _ = self.request("/api/local/ticket", data=b"", headers=self.script)
+        self.request("/enter?t=" + ticket["ticket"], expected=303)
+        self.request("/enter?t=" + ticket["ticket"], expected=303)  # el ticket es de un solo uso
+        ui = self.window()
+        page, headers = self.request("/", headers=ui)
+        self.assertIn(b"/ui/app.js", page)
+        self.assertIn("frame-ancestors 'none'", headers["content-security-policy"])
+        self.request("/api/overview", headers=ui)
+        self.request("/api/overview", headers={**ui, "Origin": "https://malo.example"}, expected=401)
+        self.request("/api/overview", headers={**ui, "Sec-Fetch-Site": "cross-site"}, expected=401)
+        self.request("/api/overview", headers={"Host": "evil.example:8787"}, expected=400)
+        self.request("/api/local/stop", data=b"", headers=ui, expected=403)
+
+    def test_login_publish_replay_and_cleanup(self):
+        good = self.script
         self.request("/api/session/login", data=b"", headers=good, expected=202)
         for _ in range(40):
             state, _ = self.request("/api/status", headers=good)
@@ -101,7 +134,7 @@ class ApiTest(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.assertEqual(state["session"]["username"], "cuenta_prueba")
-        self.assertNotIn("api-key", json.dumps(state))
+        self.assertNotIn(self.key, json.dumps(state))
 
         def box(kind, value):
             return (len(value) + 8).to_bytes(4, "big") + kind + value

@@ -1,5 +1,7 @@
 # Investigación y validación
 
+> **Nota (dic 2026):** la arquitectura con ChatGPT Sites y ventana puente que se describe abajo fue reemplazada. Ahora la interfaz la sirve el backend local y la página de GitHub Pages solo la abre con `tiktokpublisher://`. Ver el README.
+
 Pruebas ejecutadas en Windows el 11 de diciembre de 2026. Los resultados de código y de laboratorio no acreditan publicaciones aceptadas en TikTok, elegibilidad de cuentas argentinas ni estabilidad a futuro.
 
 ## Comparativa
@@ -41,7 +43,7 @@ El diseño se adapta a pantallas móviles. Con una PC como backend, un teléfono
 - Una segunda comprobación en Edge abrió el sitio desplegado, usó una autorización local de prueba en el perfil desechable y cruzó la ventana local real. La interfaz mostró el backend conectado, habilitó **Conectar TikTok** y leyó el historial real. El aviso de Windows queda para la comprobación del titular.
 - Otra prueba en Edge abrió el sitio desplegado y dirigió las llamadas de la ventana local exclusivamente a la API aislada. El navegador generó un MP4 técnico de 180 × 320 para la prueba y mostró sus metadatos. El motor de prueba recibió la descripción exacta con tilde, emoji y hashtag y recibió la opción privada. La interfaz consultó al backend y mostró el resultado pendiente y el historial.
 - El titular conectó su cuenta e inició una publicación pública desde el sitio. El primer trabajo terminó a los 143 s con un error previo al clic final de **Publicar**. La sesión guardada se reutilizó tras reiniciar el backend. La comprobación en Studio mostró que el selector de archivo podía aparecer tarde y que la página registraba un error de JavaScript. La causa exacta del fallo inicial sigue sin determinarse.
-- En el reintento autorizado se publicó un video de 37 s y 720 × 1280. El backend llegó a verificación y terminó en pendiente a los 111 s. Tras localizar el video nuevo en Studio se comprobó que la descripción inicial era incorrecta. Se editó el mismo post en TikTok Studio mediante teclado y se verificó como visitante, con una página nueva, que la descripción completa coincidía con el original y que el video era público. Se registró el enlace confirmado en la API. La publicación privada sigue pendiente.
+- En el reintento autorizado se publicó un video de 37 s y 720 × 1280. El backend llegó a verificación y terminó en pendiente a los 111 s. Tras localizar el video nuevo en Studio se comprobó que la descripción inicial era incorrecta. Se editó el mismo post en TikTok Studio mediante teclado y se verificó como visitante, con una página nueva, que la descripción completa coincidía con el original y que el video era público. Se registró el enlace confirmado en la API. La publicación privada sigue pendiente. [Video publicado](https://www.tiktok.com/@holasalta/video/7717901884048100629).
 - Baileys 7.2.0 quedó instalado localmente en el proyecto. Pasaron dos pruebas de selección de mensajes y cola con una API aislada. La auditoría del registro npm informó cero vulnerabilidades conocidas entre las 62 dependencias de ejecución. La conexión de WhatsApp y el flujo real desde el teléfono quedan pendientes del vínculo por QR. [Guía de Baileys](https://github.com/WhiskeySockets/docs/blob/main/quickstart.mdx).
 
 | Medición en esta PC | RAM residente | RAM privada | CPU |
