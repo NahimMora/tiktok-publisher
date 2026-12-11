@@ -2,6 +2,8 @@
 
 Publica en TikTok los videos que llegan a un grupo de WhatsApp. Reemplaza el trabajo manual: entrar a WhatsApp, descargar los videos de a uno, abrir TikTok y copiar y pegar cada descripción.
 
+> **Un solo dispositivo:** el programa corre y se usa únicamente en la PC Windows donde está instalado. No se abre desde el celular ni desde otra computadora; la página de GitHub solo es el botón que lo abre.
+
 ## Uso diario
 
 1. Abrí la página del programa y tocá **Abrir el programa**. También podés usar el ícono **Publicador de videos** del escritorio.

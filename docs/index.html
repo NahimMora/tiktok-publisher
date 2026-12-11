@@ -54,6 +54,11 @@
     .install .note { color: var(--muted); font-size: .95rem; margin: 0; }
     .center { text-align: center; }
     kbd { font: inherit; font-weight: 600; background: var(--bg); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 0 6px; }
+    .only { display: inline-flex; gap: 8px; align-items: center; margin: 0 auto 26px; padding: 8px 16px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); font-size: .95rem; }
+    .faq { display: grid; gap: 10px; }
+    .faq details { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 0 20px; }
+    .faq summary { cursor: pointer; padding: 16px 0; font-weight: 650; }
+    .faq p { margin: 0 0 16px; color: var(--muted); }
     footer { padding: 30px 0 50px; color: var(--muted); font-size: .9rem; text-align: center; }
   </style>
 </head>
@@ -67,6 +72,7 @@
       <img src="icon.svg" alt="">
       <h1>Los videos del grupo de WhatsApp, publicados en TikTok</h1>
       <p class="sub">Sin descargarlos uno por uno ni copiar y pegar descripciones. Revisás la lista, tocás Publicar y listo.</p>
+      <p class="only">💻 Funciona solo en la computadora donde está instalado. No se abre desde el celular ni desde otra PC.</p><br>
       <a class="btn primary" id="open" href="tiktokpublisher://open">
         <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
         Abrir el programa
@@ -89,6 +95,24 @@
         <li><strong>Revisá los videos</strong><p>Aparecen solos los últimos que llegaron al grupo, sin repetir los que ya publicaste. Podés mirarlos y cambiar la descripción.</p></li>
         <li><strong>Tocá Publicar</strong><p>Se publican de a uno y van desapareciendo de la lista. Si alguno no se pudo confirmar, queda con un aviso.</p></li>
       </ol>
+    </section>
+
+    <section aria-labelledby="faq-title">
+      <h2 id="faq-title">Preguntas frecuentes</h2>
+      <div class="faq">
+        <details><summary>¿Lo puedo usar en el celular o en otra computadora?</summary>
+          <p>No. El programa corre en la computadora donde lo instalaste y solo se abre ahí. Esta página es únicamente el botón para abrirlo: si la abrís en otro aparato, el botón no hace nada.</p></details>
+        <details><summary>¿Tengo que iniciar sesión cada vez?</summary>
+          <p>No. TikTok y WhatsApp quedan conectados aunque cierres el programa o apagues la computadora. Solo vas a tener que volver a conectarlos si TikTok cierra la sesión por su cuenta (pasa cada varios meses) o si el celular de WhatsApp está más de 14 días sin internet.</p></details>
+        <details><summary>¿Qué pasa si cierro la ventana?</summary>
+          <p>Nada se pierde. El programa sigue funcionando de fondo y va guardando los videos nuevos que llegan al grupo. Para volver, tocá Abrir el programa. Si apagaste la computadora, el botón lo vuelve a iniciar y busca solo los videos que llegaron mientras tanto.</p></details>
+        <details><summary>¿Y si ya tengo 30 videos y siguen llegando más?</summary>
+          <p>Se suman a la misma lista, sin límite y sin repetir. Cuando tocás Publicar se publican todos los que estén tildados, en orden.</p></details>
+        <details><summary>¿Qué pasa si cierro la ventana mientras publica?</summary>
+          <p>La publicación sigue igual. Lo único que no hay que cerrar es la ventana de Edge con TikTok que se abre sola mientras publica.</p></details>
+        <details><summary>¿Mis videos o contraseñas se suben a algún lado?</summary>
+          <p>No. Todo queda en la computadora. El programa no guarda contraseñas: usa la sesión que abrís vos en TikTok y el vínculo de WhatsApp, igual que WhatsApp Web.</p></details>
+      </div>
     </section>
 
     <section id="instalar" aria-labelledby="inst-title">
