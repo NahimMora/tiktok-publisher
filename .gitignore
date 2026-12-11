@@ -1,0 +1,8 @@
+.venv/
+.uv-cache/
+.tools/
+.research/
+whatsapp/node_modules/
+data/
+__pycache__/
+*.pyc

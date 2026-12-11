@@ -1,0 +1,5 @@
+:root{color-scheme:dark;background:#181d26;color:#e8edf5;font:16px/1.5 system-ui,sans-serif}
+main{max-width:28rem;margin:2rem auto;padding:0 1.25rem}
+h1{font-size:1.45rem}
+button{background:#a6c8ff;color:#102341;border:0;padding:.65rem .85rem;border-radius:.5rem;font:inherit;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
