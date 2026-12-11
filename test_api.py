@@ -54,7 +54,7 @@ class ServerCase(unittest.TestCase):
         worker = threading.Thread(target=self.uvicorn.run, kwargs={"sockets": [self.listen]}, daemon=True)
         worker.start()
         self.addCleanup(self.stop, worker)
-        for _ in range(300):
+        for _ in range(1500):
             if self.uvicorn.started:
                 break
             time.sleep(0.01)

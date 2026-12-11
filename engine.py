@@ -1,9 +1,18 @@
 import asyncio
 import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
 from contextlib import asynccontextmanager
 from urllib.parse import unquote, urlparse
 
 from playwright.async_api import Error, async_playwright
+
+from plataforma import BROWSER_NAME, browser_channel
+from upload import mp4_duration
+
+COVER_SECONDS = 2
 
 
 BASE = "https://www.tiktok.com"
@@ -29,7 +38,7 @@ class Studio:
     async def browser(self):
         async with async_playwright() as playwright:
             ctx = await playwright.chromium.launch_persistent_context(
-                self.profile, channel="msedge", headless=False, locale="en-US",
+                self.profile, channel=browser_channel(), headless=False, locale="en-US",
                 timeout=25_000,
             )
             ctx.set_default_timeout(12_000)
@@ -237,7 +246,7 @@ class Studio:
         for _ in range(25):
             active = await self.username(page)
             if active and active.casefold() != handle.casefold():
-                raise TikTokError("En Edge hay otra cuenta de TikTok abierta. Volvé a conectar TikTok.", "expired")
+                raise TikTokError(f"En {BROWSER_NAME} hay otra cuenta de TikTok abierta. Volvé a conectar TikTok.", "expired")
             if active:
                 return
             await asyncio.sleep(1)
@@ -247,7 +256,91 @@ class Studio:
         async with self.browser() as (ctx, page):
             return await self.publish_in(ctx, page, path, caption, privacy, handle, update)
 
-    async def publish_in(self, ctx, page, path, caption, privacy, handle, update, allow_duplicate=False):
+    @staticmethod
+    async def frame_label(page):
+        labels = page.get_by_text(re.compile(r"^\d{1,2}:\d{2}$"))
+        for index in range(await labels.count()):
+            label = labels.nth(index)
+            if await label.is_visible():
+                minutes, seconds = (await label.inner_text()).strip().split(":")
+                return int(minutes) * 60 + int(seconds)
+        return None
+
+    @staticmethod
+    def extract_frame(path, seconds):
+        try:
+            import imageio_ffmpeg
+        except ImportError:
+            return None
+        target = Path(tempfile.gettempdir()) / f"tp-cover-{path.stem}.jpg"
+        result = subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-loglevel", "error", "-y", "-ss", str(seconds), "-i", str(path),
+             "-frames:v", "1", "-q:v", "2", str(target)],
+            capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return target if result.returncode == 0 and target.is_file() else None
+
+    async def set_cover(self, page, path, seconds=COVER_SECONDS):
+        """Elige como portada el fotograma del segundo indicado. Devuelve True si quedó aplicado."""
+        duration = mp4_duration(path)
+        if not duration or duration < seconds + 0.3:
+            return False
+        container = page.locator('[data-e2e="cover_container"]').first
+        image = container.locator("img").first
+        await image.wait_for(state="visible", timeout=180_000)
+        before = await image.get_attribute("src")
+        await container.get_by_text(re.compile(r"^(Edit cover|Editar portada)$", re.I)).first.click()
+        save = page.get_by_role("button", name=re.compile(r"^(Save|Guardar)$", re.I)).last
+        await save.wait_for(state="visible", timeout=20_000)
+        applied = False
+        strip = page.locator(".FramePicker__canvas").first
+        try:
+            await strip.wait_for(state="visible", timeout=20_000)
+            await page.wait_for_timeout(1500)
+            box = await strip.bounding_box()
+            x = box["width"] * seconds / duration
+            for _ in range(4):
+                await strip.click(position={"x": max(1, min(box["width"] - 1, x)), "y": box["height"] / 2})
+                await page.wait_for_timeout(700)
+                shown = await self.frame_label(page)
+                if shown is None or shown == seconds:
+                    applied = True
+                    break
+                x += (seconds - shown) * box["width"] / duration
+        except Error:
+            applied = False
+        if not applied:
+            frame = await asyncio.to_thread(self.extract_frame, path, seconds)
+            if frame:
+                try:
+                    await page.locator('.ImageUpload__uploadArea input[type="file"], input[type="file"][accept*="image"]').first.set_input_files(str(frame))
+                    await page.wait_for_timeout(2500)
+                    applied = True
+                finally:
+                    frame.unlink(missing_ok=True)
+        if not applied:
+            await page.get_by_role("button", name=re.compile(r"^(Cancel|Cancelar)$", re.I)).last.click()
+            return False
+        await save.click()
+        await save.wait_for(state="hidden", timeout=20_000)
+        for _ in range(20):
+            if await image.get_attribute("src") != before:
+                return True
+            await page.wait_for_timeout(500)
+        return False
+
+    @staticmethod
+    async def wait_uploaded(page):
+        done = page.get_by_text(re.compile(r"^(Uploaded|Subido|Cargado)\b", re.I)).first
+        try:
+            await done.wait_for(state="visible", timeout=300_000)
+        except Error:
+            pass
+
+    async def publish_in(self, ctx, page, path, caption, privacy, handle, update, allow_duplicate=False,
+                         timings=None, dry_run=False):
+        timings = {} if timings is None else timings
+        started = time.monotonic()
         update("validating")
         await self.navigate(page, CONTENT)
         await self.check(ctx, page)
@@ -263,23 +356,45 @@ class Studio:
             raise TikTokError("En TikTok ya hay un video con esta misma descripción.", "duplicate")
         await self.navigate(page, UPLOAD)
         await self.check(ctx, page)
+        timings["prepare"] = round(time.monotonic() - started, 1)
         file_input = page.locator('input[type="file"]').first
+        upload_started = time.monotonic()
         await file_input.set_input_files(str(path), timeout=80_000)
         update("uploading")
         editor = page.locator(
             '[contenteditable="true"][role="combobox"], [contenteditable="true"][role="textbox"]'
         ).first
         await editor.wait_for(state="visible", timeout=180_000)
+        await self.wait_uploaded(page)
+        upload_seconds = time.monotonic() - upload_started
+        timings["upload"] = round(upload_seconds, 1)
+        timings["mb"] = round(path.stat().st_size / 1_000_000, 1)
+        timings["mbps"] = round(path.stat().st_size * 8 / 1_000_000 / max(upload_seconds, 0.1), 1)
         await self.check(ctx, page)
         await self.privacy(page, privacy)
+        mark = time.monotonic()
+        try:
+            timings["cover"] = await self.set_cover(page, path)
+        except Error:
+            timings["cover"] = False
+            cancel = page.get_by_role("button", name=re.compile(r"^(Cancel|Cancelar)$", re.I)).last
+            if await cancel.is_visible():
+                await cancel.click()
         post = page.locator('button[data-e2e="post_video_button"]').first
         onboarding = page.get_by_role("button", name=re.compile(r"^(Got it|Entendido)$", re.I)).first
         if await onboarding.is_visible():
             await self.check(ctx, page)
             await onboarding.click(timeout=4000)
         await self.enter_caption(page, editor, caption)
+        timings["edit"] = round(time.monotonic() - mark, 1)
+        mark = time.monotonic()
         await post.click(trial=True, timeout=180_000)
+        timings["checks"] = round(time.monotonic() - mark, 1)
         await self.check(ctx, page)
+        if dry_run:
+            timings["total"] = round(time.monotonic() - started, 1)
+            return None, None
+        tiktok_started = time.monotonic()
         update("processing")
         await post.click()
         update("verifying")
@@ -311,11 +426,15 @@ class Studio:
                     if video_id in before or not normalized:
                         continue
                     if normalized in " ".join(text.split()):
+                        timings["tiktok"] = round(time.monotonic() - tiktok_started, 1)
+                        timings["total"] = round(time.monotonic() - started, 1)
                         return video_id, url
                     if video_id not in inspected and len(inspected) < 4:
                         inspected.add(video_id)
                         try:
                             if await self.verify_detail(ctx, url, caption):
+                                timings["tiktok"] = round(time.monotonic() - tiktok_started, 1)
+                                timings["total"] = round(time.monotonic() - started, 1)
                                 return video_id, url
                         except (Error, TikTokError):
                             pass

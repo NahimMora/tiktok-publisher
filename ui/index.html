@@ -48,7 +48,7 @@
           <span class="step-num">1</span>
           <div class="step-body">
             <h2>Conectá tu cuenta de TikTok</h2>
-            <p class="step-text" id="tiktok-text">Se abre una ventana de Edge con TikTok. Iniciá sesión ahí como siempre; cuando termines, se cierra sola.</p>
+            <p class="step-text" id="tiktok-text">Se abre una ventana del navegador con TikTok. Iniciá sesión ahí como siempre; cuando termines, se cierra sola.</p>
             <button class="btn primary" type="button" id="tiktok-connect">Conectar TikTok</button>
           </div>
           <span class="step-done" aria-hidden="true">✓</span>
@@ -123,6 +123,11 @@
       <div class="grid" id="grid"></div>
     </section>
 
+    <details class="history" id="removed" hidden>
+      <summary>Quitados de la lista <span id="removed-count"></span></summary>
+      <ul id="removed-list"></ul>
+    </details>
+
     <details class="history" id="history" hidden>
       <summary>Publicados recientemente <span id="history-count"></span></summary>
       <ul id="history-list"></ul>
@@ -152,7 +157,7 @@
       <p id="confirm-text"></p>
       <ul class="confirm-tips">
         <li>Se van a publicar de a uno, en el orden de la lista.</li>
-        <li>Se abre una ventana de Edge con TikTok: <b>no la cierres</b> hasta que termine.</li>
+        <li>Se abre una ventana de <span class="browser-name">Edge</span> con TikTok: <b>no la cierres</b> hasta que termine.</li>
         <li>Podés seguir usando la computadora mientras tanto.</li>
       </ul>
       <div class="dialog-actions">

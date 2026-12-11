@@ -88,7 +88,7 @@ async function refresh() {
       $("offline").querySelector("p").textContent = error.locked
         ? "Esta ventana perdió el permiso. Cerrala y abrí el programa desde el ícono Publicador de videos del escritorio."
         : "Puede que se haya cerrado. Abrilo de nuevo desde el ícono Publicador de videos del escritorio.";
-      for (const id of ["setup", "queue", "actionbar", "history"]) $(id).hidden = true;
+      for (const id of ["setup", "queue", "actionbar", "history", "removed"]) $(id).hidden = true;
     }
   }
   const busy = data && (data.wa.batch.active || data.busy || ["waiting", "reading", "saving"].includes(data.wa.importing?.state)
@@ -115,6 +115,8 @@ async function automatic() {
 
 // ---------- dibujo ----------
 
+function browser() { return data?.browser || "Edge"; }
+
 function tiktokReady() { return ["connected", "saved"].includes(data.session.state); }
 
 function render() {
@@ -131,6 +133,8 @@ function render() {
     wa.connection === "open" ? "WhatsApp · " + (wa.groupName || "conectado")
       : waOk ? "WhatsApp · conectando…" : "WhatsApp sin vincular");
 
+  for (const node of document.querySelectorAll(".browser-name")) node.textContent = browser();
+
   // Pasos
   $("setup").hidden = ready;
   renderTikTokStep(session, tiktokOk);
@@ -142,6 +146,7 @@ function render() {
   if (!$("queue").hidden) renderQueue(wa, tiktokOk);
   $("actionbar").hidden = $("queue").hidden || !wa.items.length;
   renderHistory();
+  renderRemoved();
 }
 
 function setPill(id, kind, text) {
@@ -159,7 +164,7 @@ function renderTikTokStep(session, ok) {
   if (ok) {
     text.textContent = "Conectada como @" + session.username + ".";
   } else if (session.state === "authenticating") {
-    text.textContent = "Se abrió una ventana de Edge con TikTok. Iniciá sesión ahí; cuando termines, se cierra sola.";
+    text.textContent = "Se abrió una ventana de " + browser() + " con TikTok. Iniciá sesión ahí; cuando termines, se cierra sola.";
     button.disabled = true;
     button.textContent = "Esperando que inicies sesión…";
   } else if (session.state === "verification") {
@@ -169,7 +174,7 @@ function renderTikTokStep(session, ok) {
   } else {
     text.textContent = session.state === "expired" || session.state === "error"
       ? (session.message || "Hay que volver a conectar TikTok.")
-      : "Se abre una ventana de Edge con TikTok. Iniciá sesión ahí como siempre; cuando termines, se cierra sola.";
+      : "Se abre una ventana de " + browser() + " con TikTok. Iniciá sesión ahí como siempre; cuando termines, se cierra sola.";
     button.disabled = data.busy;
     button.textContent = "Conectar TikTok";
   }
@@ -307,12 +312,20 @@ function renderBanner(wa, importing, searching) {
     $("batch-stop").hidden = !stop;
     $("banner-close").hidden = !close;
   };
+  if (batch.active && batch.waiting_until) {
+    const left = Math.max(0, Math.round(batch.waiting_until - Date.now() / 1000));
+    show("", "Pausa entre videos · " + batch.finished + " de " + batch.total + " listos",
+      batch.stop ? "Se va a frenar acá."
+        : "El próximo empieza en " + clock(left) + ". Cada pausa dura distinto (entre 1:30 y 2:30 por video) para que TikTok no lo tome como spam.",
+      {spin: true, progress: batch.finished / batch.total, stop: !batch.stop});
+    return;
+  }
   if (batch.active) {
     const current = wa.items.find((item) => item.id === batch.current);
     const position = Math.min(batch.finished + 1, batch.total);
     show("", "Publicando video " + position + " de " + batch.total,
       batch.stop ? "Se va a frenar cuando termine este video."
-        : (STAGES[current?.stage] || "Abriendo TikTok…") + " No cierres la ventana de Edge que se abrió.",
+        : (STAGES[current?.stage] || "Abriendo TikTok…") + " No cierres la ventana de " + browser() + " que se abrió.",
       {spin: true, progress: batch.finished / batch.total, stop: !batch.stop});
     return;
   }
@@ -570,6 +583,40 @@ async function markPublished(item) {
 
 // ---------- historial ----------
 
+function clock(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+
+function secs(value) {
+  return value >= 60 ? clock(value) + " min" : Math.round(value) + " s";
+}
+
+function diagnose(t) {
+  const uploadLimit = 20 + (t.mb || 0) * 8 / 4; // lento si sube a menos de ~4 Mbps
+  const steps = [
+    [t.prepare, 40, "abrir TikTok tardó más de lo normal; suele ser internet lento o la computadora muy ocupada"],
+    [t.upload, uploadLimit, "la subida del video fue lenta; es la conexión a internet"],
+    [t.edit, 50, "preparar la portada y la descripción tardó; suele ser la computadora ocupada"],
+    [t.tiktok, 120, "TikTok tardó en procesarlo; es del lado de TikTok, no de tu internet ni de tu computadora"],
+  ].filter(([value]) => typeof value === "number");
+  const slow = steps.filter(([value, limit]) => value > limit).sort((a, b) => b[0] / b[1] - a[0] / a[1]);
+  return slow.length ? "Más lento de lo normal: " + slow[0][2] + "." : "Tiempo normal.";
+}
+
+function timingText(raw) {
+  let t;
+  try { t = JSON.parse(raw || "null"); } catch { t = null; }
+  if (!t || typeof t.total !== "number") return null;
+  const parts = [];
+  if (t.prepare != null) parts.push("abrir TikTok " + secs(t.prepare));
+  if (t.upload != null) parts.push("subir " + secs(t.upload) + (t.mb ? " (" + t.mb.toLocaleString("es-AR") + " MB)" : ""));
+  if (t.edit != null) parts.push("portada y texto " + secs(t.edit));
+  if (t.tiktok != null) parts.push("TikTok " + secs(t.tiktok));
+  const cover = t.cover === false ? " · No se pudo poner la portada en 0:02; quedó la de TikTok." : "";
+  return {line: "Tardó " + secs(t.total) + ": " + parts.join(" · ") + cover, why: diagnose(t)};
+}
+
 function renderHistory() {
   const published = (data.history || []).filter((row) => row.status === "published");
   $("history").hidden = !published.length || !$("offline").hidden;
@@ -591,6 +638,13 @@ function renderHistory() {
     date.className = "h-date";
     date.textContent = when.format((row.finished || row.created) * 1000);
     li.append(caption, tag, date);
+    const timing = timingText(row.timings);
+    if (timing) {
+      const detail = document.createElement("small");
+      detail.className = "h-time";
+      detail.textContent = timing.line + ". " + timing.why;
+      li.append(detail);
+    }
     if (row.url) {
       const link = document.createElement("a");
       link.href = row.url;
@@ -599,6 +653,36 @@ function renderHistory() {
       link.textContent = "Ver";
       li.append(link);
     }
+    return li;
+  }));
+}
+
+function renderRemoved() {
+  const removed = data.wa.removed || [];
+  $("removed").hidden = !removed.length || !$("offline").hidden || $("queue").hidden;
+  $("removed-count").textContent = "(" + removed.length + ")";
+  const key = JSON.stringify([removed.map((row) => row.id), data.wa.batch.active]);
+  const list = $("removed-list");
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  list.replaceChildren(...removed.map((row) => {
+    const li = document.createElement("li");
+    const caption = document.createElement("span");
+    caption.className = "h-caption";
+    caption.textContent = row.caption || "(sin descripción)";
+    caption.title = row.caption || "";
+    const date = document.createElement("span");
+    date.className = "h-date";
+    date.textContent = "Llegó el " + when.format(row.date * 1000);
+    const watch = document.createElement("a");
+    watch.href = "/api/wa/media/" + row.id;
+    watch.target = "_blank";
+    watch.textContent = "Ver";
+    const back = actionButton("Volver a la lista", data.wa.batch.active, () => act(async () => {
+      await api("/api/wa/items/" + row.id + "/restore", {method: "POST"});
+      toast("Listo, volvió a la lista.");
+    }));
+    li.append(caption, date, watch, back);
     return li;
   }));
 }

@@ -26,8 +26,12 @@ class FakeStudio:
         page = object()
         yield SimpleNamespace(pages=[page]), page
 
-    async def publish_in(self, context, page, path, caption, privacy, account, update, allow_duplicate=False):
+    async def publish_in(self, context, page, path, caption, privacy, account, update, allow_duplicate=False,
+                         timings=None, dry_run=False):
         self.seen.append((caption, privacy, allow_duplicate))
+        self.starts = getattr(self, "starts", []) + [time.monotonic()]
+        if timings is not None:
+            timings.update(prepare=1.0, upload=2.0, mbps=8.0, cover=True)
         update("uploading")
         await asyncio.sleep(.01)
         if caption.startswith("pendiente") and not allow_duplicate:
@@ -53,6 +57,9 @@ class WhatsAppQueueTest(test_api.ServerCase):
         self.addCleanup(whatsapp_api.batch.update, active=False, total=0, finished=0, stop=False, ended=None)
         (server.DATA / "whatsapp.json").write_text(json.dumps({"group": GROUP, "groupName": "Videos"}))
         self.ui = self.window()
+        pace = whatsapp_api.PACE
+        whatsapp_api.PACE = (0, 0)
+        self.addCleanup(setattr, whatsapp_api, "PACE", pace)
 
     def add(self, number, caption):
         identifier = f"{number:064x}"
@@ -154,17 +161,53 @@ class WhatsAppQueueTest(test_api.ServerCase):
         original = self.fake.publish_in
 
         async def slow(*args, **kwargs):
-            await asyncio.sleep(.15)
+            # El primer video no termina hasta que se toca "Frenar".
+            for _ in range(500):
+                if whatsapp_api.batch["stop"]:
+                    break
+                await asyncio.sleep(.01)
             return await original(*args, **kwargs)
 
         self.fake.publish_in = slow
         self.publish([{"id": i, "caption": "ok " + str(n)} for n, i in enumerate(ids)])
-        time.sleep(.05)
+        for _ in range(200):
+            if self.overview()["wa"]["batch"]["current"]:
+                break
+            time.sleep(.02)
         self.post("/api/wa/stop", headers=self.ui)
         view = self.wait()
         self.assertEqual(view["wa"]["batch"]["published"], 1)
         self.assertIn("Frenaste", view["wa"]["batch"]["message"])
         self.assertEqual(len(view["wa"]["items"]), 3)
+
+    def test_pause_between_videos_and_timings(self):
+        ids = [self.add(i, "ok " + str(i)) for i in range(3)]
+        whatsapp_api.PACE = (0.4, 0.5)
+        self.publish([{"id": i, "caption": "ok " + str(n)} for n, i in enumerate(ids)])
+        waited = False
+        for _ in range(200):
+            view = self.overview()
+            waited = waited or bool(view["wa"]["batch"]["waiting_until"])
+            if not view["wa"]["batch"]["active"]:
+                break
+            time.sleep(.02)
+        self.assertTrue(waited)
+        gaps = [b - a for a, b in zip(self.fake.starts, self.fake.starts[1:])]
+        self.assertTrue(all(0.38 <= gap <= 1.5 for gap in gaps), gaps)
+        timings = json.loads(view["history"][0]["timings"])
+        self.assertEqual(timings["upload"], 2.0)
+
+    def test_removed_section_and_restore(self):
+        ids = [self.add(i, "ok " + str(i)) for i in range(2)]
+        self.post(f"/api/wa/items/{ids[0]}/remove", headers=self.ui)
+        view = self.overview()
+        self.assertEqual([item["id"] for item in view["wa"]["items"]], [ids[1]])
+        self.assertEqual([item["id"] for item in view["wa"]["removed"]], [ids[0]])
+        self.request("/api/wa/media/" + ids[0], headers=self.ui)  # se puede ver aunque esté quitado
+        self.post(f"/api/wa/items/{ids[0]}/restore", headers=self.ui)
+        view = self.overview()
+        self.assertEqual([item["id"] for item in view["wa"]["items"]], ids)
+        self.assertEqual(view["wa"]["removed"], [])
 
     def test_old_rows_are_migrated(self):
         media = "a" * 64

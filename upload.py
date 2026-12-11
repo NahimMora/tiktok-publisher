@@ -42,6 +42,47 @@ def validate_mp4(path):
     raise HTTPException(422, "El contenido del archivo no tiene una estructura MP4 válida.")
 
 
+def mp4_duration(path):
+    """Duración en segundos leyendo la caja mvhd del MP4 (sin herramientas externas)."""
+    try:
+        with path.open("rb") as file:
+            size = path.stat().st_size
+
+            def walk(start, end, depth):
+                position = start
+                while position + 8 <= end and depth < 4:
+                    file.seek(position)
+                    header = file.read(8)
+                    length, kind = int.from_bytes(header[:4], "big"), header[4:]
+                    offset = 8
+                    if length == 1:
+                        length, offset = int.from_bytes(file.read(8), "big"), 16
+                    elif length == 0:
+                        length = end - position
+                    if length < offset:
+                        return None
+                    if kind == b"moov":
+                        return walk(position + offset, position + length, depth + 1)
+                    if kind == b"mvhd":
+                        version = file.read(1)[0]
+                        file.read(3)
+                        if version == 1:
+                            file.read(16)
+                            scale = int.from_bytes(file.read(4), "big")
+                            duration = int.from_bytes(file.read(8), "big")
+                        else:
+                            file.read(8)
+                            scale = int.from_bytes(file.read(4), "big")
+                            duration = int.from_bytes(file.read(4), "big")
+                        return duration / scale if scale else None
+                    position += length
+                return None
+
+            return walk(0, size, 0)
+    except (OSError, IndexError):
+        return None
+
+
 class Upload:
     def __init__(self, output):
         self.output = output

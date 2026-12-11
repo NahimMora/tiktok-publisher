@@ -59,6 +59,12 @@
     .faq details { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 0 20px; }
     .faq summary { cursor: pointer; padding: 16px 0; font-weight: 650; }
     .faq p { margin: 0 0 16px; color: var(--muted); }
+    .tabs { display: inline-flex; padding: 4px; border-radius: 12px; background: var(--bg); border: 1px solid var(--line); margin: 0 auto 22px; }
+    .tabs button { font: inherit; font-weight: 600; border: 0; background: none; padding: 8px 18px; border-radius: 9px; color: var(--muted); cursor: pointer; }
+    .tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(16, 24, 40, .1); }
+    .cmd { display: flex; gap: 8px; align-items: stretch; margin: 8px 0 4px; }
+    .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 12px 14px; border-radius: 10px; background: #1b2130; color: #e6e9f2; font: 14px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+    .cmd button { font: inherit; font-weight: 600; border-radius: 10px; border: 1px solid #cfd5df; background: var(--surface); padding: 0 16px; cursor: pointer; }
     footer { padding: 30px 0 50px; color: var(--muted); font-size: .9rem; text-align: center; }
   </style>
 </head>
@@ -72,7 +78,7 @@
       <img src="icon.svg" alt="">
       <h1>Los videos del grupo de WhatsApp, publicados en TikTok</h1>
       <p class="sub">Sin descargarlos uno por uno ni copiar y pegar descripciones. Revisás la lista, tocás Publicar y listo.</p>
-      <p class="only">💻 Funciona solo en la computadora donde está instalado. No se abre desde el celular ni desde otra PC.</p><br>
+      <p class="only">💻 Para Windows y Linux (Debian). Funciona solo en la computadora donde está instalado: no se abre desde el celular ni desde otra PC.</p><br>
       <a class="btn primary" id="open" href="tiktokpublisher://open">
         <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
         Abrir el programa
@@ -117,7 +123,23 @@
 
     <section id="instalar" aria-labelledby="inst-title">
       <h2 id="inst-title">Instalación (una sola vez)</h2>
-      <div class="install">
+      <div class="center"><div class="tabs" role="tablist" aria-label="Sistema">
+        <button type="button" role="tab" id="tab-win" aria-selected="true" aria-controls="inst-win">Windows</button>
+        <button type="button" role="tab" id="tab-linux" aria-selected="false" aria-controls="inst-linux">Linux (Debian)</button>
+      </div></div>
+      <div class="install" id="inst-linux" role="tabpanel" hidden>
+        <ol>
+          <li>Abrí la <b>Terminal</b> (buscala en el menú de aplicaciones).</li>
+          <li>Copiá este comando, pegalo en la Terminal con <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> y apretá <kbd>Enter</kbd>:
+            <div class="cmd"><code id="linux-cmd">curl -fsSL https://raw.githubusercontent.com/NahimMora/tiktok-publisher/main/instalar.sh | bash</code><button type="button" id="copy-cmd">Copiar</button></div>
+          </li>
+          <li>Cuando te pida tu contraseña, escribila (no se ve mientras escribís, es normal) y apretá <kbd>Enter</kbd>.</li>
+          <li>Esperá unos minutos. Al terminar se abre el programa y aparece <b>Publicador de videos</b> en el menú de aplicaciones.</li>
+          <li>Para actualizarlo más adelante, repetí el mismo comando: tus sesiones y tu lista se conservan.</li>
+        </ol>
+        <p class="note center">Hecho para Debian 13 (también Debian 12 y Ubuntu) con escritorio. Usa Google Chrome, que se instala solo.</p>
+      </div>
+      <div class="install" id="inst-win" role="tabpanel">
         <ol>
           <li><b>Descargá el programa</b> con el botón de abajo.</li>
           <li>Abrí la carpeta <b>Descargas</b>, hacé clic derecho en el archivo descargado y elegí <b>Extraer todo…</b> → <b>Extraer</b>.</li>
@@ -143,6 +165,26 @@
       } else {
         link.href = "https://github.com/";
       }
+    })();
+    // Instrucciones según el sistema.
+    (function () {
+      var tabs = {win: document.getElementById("tab-win"), linux: document.getElementById("tab-linux")};
+      function show(name) {
+        for (var key in tabs) {
+          tabs[key].setAttribute("aria-selected", String(key === name));
+          document.getElementById("inst-" + key).hidden = key !== name;
+        }
+      }
+      tabs.win.addEventListener("click", function () { show("win"); });
+      tabs.linux.addEventListener("click", function () { show("linux"); });
+      if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) show("linux");
+      document.getElementById("copy-cmd").addEventListener("click", function () {
+        var button = this;
+        navigator.clipboard.writeText(document.getElementById("linux-cmd").textContent).then(function () {
+          button.textContent = "¡Copiado!";
+          setTimeout(function () { button.textContent = "Copiar"; }, 2000);
+        });
+      });
     })();
     // Si el programa se abre, el navegador pierde el foco. Si no, avisamos que falta instalarlo.
     document.getElementById("open").addEventListener("click", function () {

@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from playwright.async_api import Error as BrowserError
 
 from engine import Studio, TikTokError
+from plataforma import BROWSER_NAME
 from upload import stage_file
 
 
@@ -98,6 +99,8 @@ def migrate():
     columns = {row["name"] for row in rows("PRAGMA table_info(jobs)")}
     if "media" not in columns:
         execute("ALTER TABLE jobs ADD COLUMN media TEXT")
+    if "timings" not in columns:
+        execute("ALTER TABLE jobs ADD COLUMN timings TEXT")
     execute("UPDATE jobs SET media = substr(idem, 4) WHERE media IS NULL AND idem LIKE 'wa-%' AND length(idem) = 67")
     execute("CREATE INDEX IF NOT EXISTS jobs_media ON jobs(media)")
 
@@ -254,7 +257,7 @@ async def login_task():
     except TikTokError as error:
         session_state(error.state, str(error))
     except (BrowserError, OSError):
-        session_state("error", "No se pudo abrir TikTok en Edge. Cerrá las ventanas de Edge del programa y probá de nuevo.")
+        session_state("error", f"No se pudo abrir TikTok en {BROWSER_NAME}. Cerrá las ventanas de {BROWSER_NAME} del programa y probá de nuevo.")
 
 
 @app.post("/api/session/login", status_code=202)
@@ -262,7 +265,7 @@ async def login(request: Request):
     global operation, operation_type
     authorized(request)
     reserve()
-    session_state("authenticating", "Se abrió una ventana de Edge con TikTok.")
+    session_state("authenticating", f"Se abrió una ventana de {BROWSER_NAME} con TikTok.")
     operation_type = "login"
     operation = asyncio.create_task(login_task())
     return {"accepted": True}
@@ -278,7 +281,7 @@ async def logout(request: Request):
     try:
         forget_session()
     except OSError as error:
-        session_state("error", "Cerrá la ventana de Edge de TikTok y probá de nuevo.")
+        session_state("error", f"Cerrá la ventana de {BROWSER_NAME} de TikTok y probá de nuevo.")
         raise HTTPException(409, session["message"]) from error
     return {"session": session}
 
@@ -290,6 +293,7 @@ def update_job(identifier, state, *, error=None, video_id=None, url=None):
 
 async def publish_task(identifier, path, caption, privacy, handle, *, browser=None, keep=False, allow_duplicate=False):
     stage = "preparing"
+    timings = {}
 
     def update(state):
         nonlocal stage
@@ -302,7 +306,7 @@ async def publish_task(identifier, path, caption, privacy, handle, *, browser=No
                 video_id, url = await engine.publish(path, caption, privacy, handle, update)
             else:
                 video_id, url = await engine.publish_in(
-                    *browser, path, caption, privacy, handle, update, allow_duplicate=allow_duplicate)
+                    *browser, path, caption, privacy, handle, update, allow_duplicate=allow_duplicate, timings=timings)
         update_job(identifier, "published", video_id=video_id, url=url)
     except TikTokError as error:
         if error.state in ("expired", "verification"):
@@ -318,9 +322,11 @@ async def publish_task(identifier, path, caption, privacy, handle, *, browser=No
         state = "pending" if stage in ("processing", "verifying") else "error"
         update_job(identifier, state, error=(
             "TikTok no confirmó la publicación a tiempo." if state == "pending"
-            else "TikTok tardó demasiado o la ventana de Edge se cerró."
+            else f"TikTok tardó demasiado o la ventana de {BROWSER_NAME} se cerró."
         ))
     finally:
+        if timings:
+            execute("UPDATE jobs SET timings=? WHERE id=?", (json.dumps(timings), identifier))
         if not keep:
             path.unlink(missing_ok=True)
 
@@ -391,11 +397,12 @@ async def overview(request: Request):
     authorized(request)
     return {
         "session": session,
+        "browser": BROWSER_NAME,
         "busy": busy(),
         "operation": operation_type if busy() else None,
         "wa": whatsapp_snapshot(),
         "history": rows(
-            "SELECT id, caption, privacy, created, finished, status, url FROM jobs "
+            "SELECT id, caption, privacy, created, finished, status, url, timings FROM jobs "
             "WHERE status IN ('published','pending','duplicate') ORDER BY created DESC LIMIT 40"
         ),
     }

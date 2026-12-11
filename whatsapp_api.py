@@ -3,6 +3,7 @@ import ctypes
 import hashlib
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import time
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -17,16 +19,18 @@ from playwright.async_api import Error as BrowserError
 
 import server as core
 from engine import TikTokError
+from plataforma import BROWSER_NAME, WINDOWS, node_binary
 from upload import validate_mp4
 
 
 router = APIRouter(prefix="/api/wa")
 FILE_ID = re.compile(r"[a-f0-9]{64}")
 GROUP_ID = re.compile(r"[0-9-]{5,40}@g\.us")
-NODE_DIR = "node-v24.13.0-win-x64"
+# Tiempo entre el comienzo de un video y el del siguiente (segundos). Si publicar ya tarda eso, no se espera.
+PACE = (90, 150)
 batch = {
     "active": False, "total": 0, "finished": 0, "published": 0, "problems": 0,
-    "current": None, "stop": False, "message": None, "ended": None,
+    "current": None, "stop": False, "message": None, "ended": None, "waiting_until": None,
 }
 worker = None
 
@@ -106,7 +110,7 @@ def finish_retirements():
 def lookup(identifier, *, queued=False):
     if not FILE_ID.fullmatch(identifier):
         raise HTTPException(404, "Ese video ya no está.")
-    for extension in ((".ready",) if queued else (".ready", ".sent")):
+    for extension in ((".ready",) if queued else (".ready", ".sent", ".done")):
         item = inbox() / (identifier + extension)
         if (item / "video.mp4").is_file() and not (queued and (item / "retired").exists()):
             return item
@@ -118,12 +122,13 @@ def lookup(identifier, *, queued=False):
 def pid_alive(pid):
     if pid <= 0:
         return False
-    if os.name != "nt":
+    if not WINDOWS:
         try:
             os.kill(pid, 0)
-            return True
+            command = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             return False
+        return b"node" in command.split(b"\0", 1)[0]
     kernel = ctypes.windll.kernel32
     handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
@@ -157,7 +162,7 @@ def worker_alive():
 
 
 def node_runtime():
-    node = core.ROOT / ".tools" / NODE_DIR / "node.exe"
+    node = node_binary(core.ROOT)
     if node.is_file():
         return str(node)
     return shutil.which("node")
@@ -273,6 +278,17 @@ def snapshot():
             "error": job.get("error") if job else None,
         })
     items.sort(key=lambda item: (item["date"], item["id"]))
+    removed = []
+    for folder in list(inbox().glob("*.done")) + [m.parent for m in inbox().glob("*.ready/retired")
+                                                   if m.read_text(encoding="ascii").strip() == ".done"]:
+        meta = read_json(folder / "message.json")
+        if not FILE_ID.fullmatch(folder.stem) or meta.get("group") != selected:
+            continue
+        removed.append({
+            "id": folder.stem, "date": meta.get("timestamp", 0), "removed": meta.get("removed", 0),
+            "caption": meta["edited"] if isinstance(meta.get("edited"), str) else meta.get("caption", ""),
+        })
+    removed.sort(key=lambda item: (item["removed"], item["date"]), reverse=True)
     groups = view.get("groups", [])
     group_name = next((g["name"] for g in groups if g.get("id") == selected), None)
     qr = view.get("qr") if connection == "connecting" else None
@@ -281,7 +297,7 @@ def snapshot():
     return {
         "linked": linked(), "connection": connection, "qr": qr, "groups": groups,
         "group": selected, "groupName": group_name or config().get("groupName"),
-        "importing": view.get("importing"), "batch": batch, "items": items,
+        "importing": view.get("importing"), "batch": batch, "items": items, "removed": removed[:60],
     }
 
 
@@ -387,8 +403,32 @@ async def remove(identifier: str, request: Request):
     core.authorized(request)
     if batch["active"] and batch["current"] == identifier:
         raise HTTPException(409, "Ese video se está publicando ahora.")
-    retire(lookup(identifier, queued=True), ".done")
+    folder = lookup(identifier, queued=True)
+    meta = read_json(folder / "message.json")
+    meta["removed"] = time.time()
+    write_json(folder / "message.json", meta)
+    retire(folder, ".done")
     return {"removed": True}
+
+
+@router.post("/items/{identifier}/restore")
+async def restore(identifier: str, request: Request):
+    """Devuelve a la lista un video que se había quitado."""
+    core.authorized(request)
+    if not FILE_ID.fullmatch(identifier):
+        raise HTTPException(404, "Ese video ya no está.")
+    marker = inbox() / (identifier + ".ready") / "retired"
+    if marker.is_file():
+        marker.unlink()
+        return {"restored": True}
+    folder = inbox() / (identifier + ".done")
+    if not (folder / "video.mp4").is_file():
+        raise HTTPException(404, "Ese video ya no está.")
+    try:
+        folder.rename(folder.with_suffix(".ready"))
+    except OSError as error:
+        raise HTTPException(409, "No se pudo devolver. Probá de nuevo en unos segundos.") from error
+    return {"restored": True}
 
 
 @router.post("/items/{identifier}/published")
@@ -426,11 +466,29 @@ def digest_file(path):
         return hashlib.file_digest(video, "sha256").hexdigest()
 
 
+async def pause_between(previous_start):
+    """Espera hasta completar entre 1:30 y 2:30 desde que empezó el video anterior."""
+    if previous_start is None:
+        return
+    wait = random.uniform(*PACE) - (time.monotonic() - previous_start)
+    if wait <= 0:
+        return
+    batch["waiting_until"] = time.time() + wait
+    try:
+        end = time.monotonic() + wait
+        while time.monotonic() < end and not batch["stop"]:
+            await asyncio.sleep(min(1, end - time.monotonic()))
+    finally:
+        batch["waiting_until"] = None
+
+
 async def publish_batch(items, privacy, username):
     errors_in_row = 0
+    previous_start = None
     try:
         async with core.engine.browser() as browser:
             for media_id, folder, text, force in items:
+                await pause_between(previous_start)
                 if batch["stop"]:
                     batch["message"] = "Frenaste la publicación. Los videos que faltan siguen en la lista."
                     break
@@ -463,6 +521,7 @@ async def publish_batch(items, privacy, username):
                 if earlier:
                     core.update_job(job_id, "published", url=earlier["url"], video_id=earlier["video_id"])
                 else:
+                    previous_start = time.monotonic()
                     try:
                         await core.publish_task(job_id, path, text, privacy, username,
                                                 browser=browser, keep=True, allow_duplicate=force)
@@ -485,13 +544,13 @@ async def publish_batch(items, privacy, username):
                 errors_in_row = errors_in_row + 1 if result == "error" else 0
                 if errors_in_row >= 2:
                     batch["message"] = ("Se frenó porque fallaron dos videos seguidos. "
-                                        "Revisá que TikTok funcione bien en Edge y probá de nuevo.")
+                                        f"Revisá que TikTok funcione bien en {BROWSER_NAME} y probá de nuevo.")
                     break
     except (OSError, BrowserError, TikTokError):
-        batch["message"] = ("No se pudo abrir TikTok en Edge. Cerrá las ventanas de Edge que abrió el programa "
+        batch["message"] = (f"No se pudo abrir TikTok en {BROWSER_NAME}. Cerrá las ventanas de {BROWSER_NAME} que abrió el programa "
                             "y probá de nuevo.")
     finally:
-        batch.update(active=False, current=None, stop=False, ended=time.time())
+        batch.update(active=False, current=None, stop=False, ended=time.time(), waiting_until=None)
 
 
 @router.post("/batch", status_code=202)

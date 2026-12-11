@@ -2,7 +2,7 @@
 
 Publica en TikTok los videos que llegan a un grupo de WhatsApp. Reemplaza el trabajo manual: entrar a WhatsApp, descargar los videos de a uno, abrir TikTok y copiar y pegar cada descripción.
 
-> **Un solo dispositivo:** el programa corre y se usa únicamente en la PC Windows donde está instalado. No se abre desde el celular ni desde otra computadora; la página de GitHub solo es el botón que lo abre.
+> **Un solo dispositivo:** el programa corre y se usa únicamente en la computadora (Windows o Debian) donde está instalado. No se abre desde el celular ni desde otra computadora; la página de GitHub solo es el botón que lo abre.
 
 ## Uso diario
 
@@ -16,12 +16,31 @@ Si TikTok no confirma un video, queda en la lista con un aviso amarillo y tres o
 
 ## Instalación (una vez por computadora)
 
+### Windows
+
 Requiere Windows 10/11 y Microsoft Edge. No pide permisos de administrador.
 
 1. Descargá el ZIP desde la página y extraelo (clic derecho → **Extraer todo**).
 2. Doble clic en **Instalar.cmd**.
 
 El instalador descarga `uv`, Python 3.13 y Node.js 24 (con verificación SHA-256), instala las dependencias y protege `data/`. Además registra el enlace `tiktokpublisher://` que usa el botón de la página y crea el ícono del escritorio. Al terminar, abre el programa. La primera vez te guía para conectar TikTok, vincular WhatsApp con un QR y elegir el grupo.
+
+### Linux (Debian 13, también Debian 12 / Ubuntu)
+
+En la Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NahimMora/tiktok-publisher/main/instalar.sh | bash
+```
+
+Instala en `~/PublicadorDeVideos` (cambiable con `TP_DEST`): herramientas básicas por `apt`, `uv` + Python 3.13, Google Chrome (paquete oficial; en ARM usa Chromium de Playwright), Node.js 24 verificado por SHA-256, el enlace `tiktokpublisher://` (`xdg-mime`) y el acceso en el menú/escritorio. Pide la contraseña solo para `apt`. Volver a ejecutarlo actualiza el código y conserva `data/`. Para cerrarlo: `./detener.sh`. Requiere sesión de escritorio (X11 o Wayland) porque la ventana de TikTok tiene que verse.
+
+## Al publicar
+
+- **Portada:** se elige el fotograma de **0:02** con el selector nativo de TikTok Studio; si no se puede, se sube ese mismo fotograma como imagen. Si tampoco, se publica con la portada automática y queda anotado.
+- **Ritmo:** entre el comienzo de un video y el del siguiente pasan entre 1:30 y 2:30 al azar. Si publicar ya tarda eso, no se espera de más.
+- **Tiempos:** cada publicación guarda cuánto tardó cada etapa (abrir TikTok, subir y su velocidad, portada y texto, procesamiento de TikTok). En *Publicados recientemente* se ve el desglose y si la demora vino de internet, de la computadora o de TikTok.
+- **Quitados:** los videos que sacás de la lista quedan en *Quitados de la lista*, desde donde se pueden ver o devolver.
 
 ## Cómo funciona
 
